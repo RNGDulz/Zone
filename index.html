@@ -33,10 +33,10 @@
 <body>
     
     <div id="map_container">
-        <div style="position: fixed; bottom: 10px; left: 10px; width: 220px; height: 185px; 
-                    z-index: 9999; font-size: 14px;
-                    background-color: white; opacity: 0.9; padding: 10px; border-radius: 6px; box-shadow: 0 0 15px rgba(0,0,0,0.2);">
-            <b>Fahrtenzonen (Radius)</b><br>
+        <div id="legend-content" style="position: fixed; bottom: 10px; left: 10px; width: 220px; height: 185px; 
+                     z-index: 9999; font-size: 14px;
+                     background-color: white; opacity: 0.9; padding: 10px; border-radius: 6px; box-shadow: 0 0 15px rgba(0,0,0,0.2); 
+                     display: none;"> <b>Fahrtenzonen (Radius)</b><br>
             <span style="font-size: 11px; font-weight: bold; display: block; margin-bottom: 5px;">(Kreise sind gefüllt im Analyse-Modus)</span>
             &nbsp;<i style="background:#2b8cbe;width:12px;height:12px;display:inline-block;margin-right:6px; opacity: 0.8; border: 1px solid #2b8cbe;"></i> Zone 1 (0–15 km)
             <br>
@@ -100,6 +100,25 @@
         }
     }
     
+    // --- Funktion zum Zeichnen/Entfernen eines Layers ---
+    function updateDepotVisibility(depotName, isChecked) {
+        var filledLayer = depotLayersFilled[depotName];
+        var outlineLayer = depotLayers[depotName]; 
+
+        if (map.hasLayer(filledLayer)) {
+            map.removeLayer(filledLayer);
+        }
+        if (map.hasLayer(outlineLayer)) {
+            map.removeLayer(outlineLayer);
+        }
+        
+        if (isChecked) {
+            // Beim Aktivieren eines Layers im Filter immer die KONTUR-Version zeigen, wenn kein Analyse-Modus aktiv.
+            // Die Analyse-Logik (runDepotAnalysis) übernimmt die Darstellung der gefüllten Kreise.
+            map.addLayer(outlineLayer);
+        }
+    }
+    
     // --- Funktion zum Umschalten aller Depot-Layer ---
     function toggleAllDepots() {
         allDepotsVisible = !allDepotsVisible; 
@@ -110,13 +129,15 @@
         }
 
         for (var name in depotLayers) {
+            // Hier nutzen wir die outlineLayer, da dies der "Standard-Alle-Modus" ist
             var layerOutline = depotLayers[name];
             var layerFilled = depotLayersFilled[name];
             
+            // Erst alle gefüllten entfernen
             if (map.hasLayer(layerFilled)) {
                 map.removeLayer(layerFilled);
             }
-            
+
             if (allDepotsVisible) {
                 map.addLayer(layerOutline);
             } else {
@@ -137,46 +158,82 @@
 
         var nearestDepot = null;
         var minDistance = Infinity;
-
-        depotsData.forEach(function(depot) {
-            var distance = calculateDistance(lat, lon, depot.lat, depot.lon);
-            if (distance < minDistance) {
-                minDistance = distance;
-                nearestDepot = depot;
+        var specialZoneOverride = false;
+        var overrideCityName = "";
+        
+        // --------------------------------------------------------------------------
+        // --- 1. PRIORITÄTS-CHECK: Ist der gesuchte Ort in einer speziellen Zone? ---
+        // --------------------------------------------------------------------------
+        priorityZones.forEach(function(zone) {
+            var distanceToCity = calculateDistance(lat, lon, zone.lat, zone.lon);
+            if (distanceToCity <= zone.radiusKm) {
+                specialZoneOverride = true;
+                overrideCityName = zone.name;
             }
         });
-
-        var distanceKm = Math.round(minDistance);
-        var zoneInfo = getZoneInfo(distanceKm);
-        var nearestDepotName = nearestDepot.name + " (Zonen)";
+        // --------------------------------------------------------------------------
         
-        // Alle Depot-Layer (Konturen/Gefüllt) ausblenden & Haken entfernen (SYNCHRONISIERUNG)
-        for (var name in depotLayers) {
-            if (map.hasLayer(depotLayers[name])) {
-                map.removeLayer(depotLayers[name]);
+        var distanceKm;
+        var zoneInfo;
+        var popupContent;
+
+        if (specialZoneOverride) {
+            // Zone 1 erzwingen
+            distanceKm = 0;
+            zoneInfo = getZoneInfo(0);
+            
+            // 2a. Alle Layer entfernen (da keine spezifische Depot-Zone hervorgehoben werden soll)
+            for (var name in depotLayers) {
+                if (map.hasLayer(depotLayers[name])) { map.removeLayer(depotLayers[name]); }
+                if (map.hasLayer(depotLayersFilled[name])) { map.removeLayer(depotLayersFilled[name]); }
+                updateLayerControl(name, false);
             }
-            if (map.hasLayer(depotLayersFilled[name])) {
-                map.removeLayer(depotLayersFilled[name]);
+            
+            popupContent = `
+                <b>Gesuchter Ort:</b> ${locationName}<hr style="margin: 5px 0;">
+                <span style="font-weight: bold; color: ${zoneInfo.color};">*Prioritätszone durch ${overrideCityName}*</span><br>
+                <b>Fahrtenzone:</b> <span style="font-weight: bold; color: ${zoneInfo.color};">${zoneInfo.name}</span>
+            `;
+
+        } else {
+            // 2b. NORMALE ANALYSE: Berechnung des nächsten Depots
+            depotsData.forEach(function(depot) {
+                var distance = calculateDistance(lat, lon, depot.lat, depot.lon);
+                if (distance < minDistance) {
+                    minDistance = distance;
+                    nearestDepot = depot;
+                }
+            });
+
+            distanceKm = Math.round(minDistance);
+            zoneInfo = getZoneInfo(distanceKm);
+            var nearestDepotNameForLayer = nearestDepot.name + " (Zonen)";
+
+            // Alle Depot-Layer (Konturen und Gefüllt) von der Karte entfernen und Haken entfernen
+            for (var name in depotLayers) {
+                if (map.hasLayer(depotLayers[name])) { map.removeLayer(depotLayers[name]); }
+                if (map.hasLayer(depotLayersFilled[name])) { map.removeLayer(depotLayersFilled[name]); }
+                updateLayerControl(name, false);
             }
-            updateLayerControl(name, false);
+            
+            // Den spezifischen GEFÜLLTEN Layer hinzufügen & Haken setzen
+            var filledLayer = depotLayersFilled[nearestDepotNameForLayer];
+            if (!map.hasLayer(filledLayer)) {
+                map.addLayer(filledLayer);
+            }
+            updateLayerControl(nearestDepotNameForLayer, true); 
+
+            popupContent = `
+                <b>Gesuchter Ort:</b> ${locationName}<hr style="margin: 5px 0;">
+                <b>Nächstes Depot (Luftlinie):</b> <span style="color: black;">${nearestDepot.name}</span><br>
+                <b>Entfernung (Luftlinie):</b> ${distanceKm} km<br>
+                <b>Fahrtenzone:</b> <span style="font-weight: bold; color: ${zoneInfo.color};">${zoneInfo.name}</span>
+            `;
         }
         
-        // Den spezifischen gefüllten Layer hinzufügen & Haken setzen
-        var filledLayer = depotLayersFilled[nearestDepotName];
-        if (!map.hasLayer(filledLayer)) {
-            map.addLayer(filledLayer);
-        }
-        updateLayerControl(nearestDepotName, true); 
-
-        // Ergebnis-Formatierung
-        var popupContent = `
-            <b>Gesuchter Ort:</b> ${locationName}<hr style="margin: 5px 0;">
-            <b>Nächstes Depot (Luftlinie):</b> <span style="color: black;">${nearestDepot.name}</span><br>
-            <b>Entfernung (Luftlinie):</b> ${distanceKm} km<br>
-            <b>Fahrtenzone:</b> <span style="font-weight: bold; color: ${zoneInfo.color};">${zoneInfo.name}</span>
-        `;
+        allDepotsVisible = false; // Status ist jetzt nicht mehr "Alle"
         
-        // Marker mit dynamischer Zonen-Farbe setzen
+        // 3. Setze Marker mit dynamischer Zonen-Farbe
         var analysisIcon = L.AwesomeMarkers.icon({ 
             icon: 'map-pin',
             iconColor: 'white', 
@@ -189,8 +246,6 @@
             .openPopup();
             
         map.setView([lat, lon], 9);
-        
-        allDepotsVisible = false; // Der Status ist jetzt nicht mehr "Alle"
     }
     
     // 1. Kartenzentrierung und Initialisierung
@@ -222,13 +277,21 @@
         "CartoDB Dark Matter": darkMatter
     };
 
-    // 3. Depot- und Zonen-Daten (SORTIERT)
+    // 3. Depot- und Zonen-Daten
     var depotsData = [
         { name: "Depot Flensburg", lat: 54.7831, lon: 9.435 },
         { name: "Depot Kiel", lat: 54.328, lon: 10.106 },
         { name: "Depot Hamburg", lat: 53.605, lon: 10.086 },
         { name: "Depot Oldenburg", lat: 53.127, lon: 8.239 },
-        { name: "Depot Salzwedel", lat: 52.854, lon: 11.152 } // Salzwedel ist hier der letzte Ort in der Liste
+        { name: "Depot Salzwedel", lat: 52.854, lon: 11.152 } 
+    ];
+    
+    // NEU: Prioritätszonen Definition
+    var priorityZones = [
+        { name: "Rendsburg", lat: 54.305, lon: 9.664, radiusKm: 10 },
+        { name: "Lübeck", lat: 53.865, lon: 10.687, radiusKm: 10 },
+        { name: "Neumünster", lat: 54.07, lon: 9.99, radiusKm: 10 },
+        { name: "Schleswig", lat: 54.516, lon: 9.57, radiusKm: 10 }
     ];
 
     var zonesDefinition = [
@@ -248,62 +311,50 @@
     ];
 
     var overlayMaps = {};
-    var depotIcon = L.AwesomeMarkers.icon({ icon: 'industry', iconColor: 'white', markerColor: 'black', prefix: 'fa' });
     var citiesGroup = L.layerGroup();
 
     // 4. Erstellung der Depot-Ebenen (Konturen und Gefüllt)
     depotsData.forEach(function(depot) {
         var layerName = depot.name + " (Zonen)";
         
-        // --- Gruppe 1: Standard (NUR KONTUREN) ---
+        // --- Layer 1: KONTUREN (für die initiale Ansicht) ---
         var groupOutline = L.layerGroup();
-        L.marker([depot.lat, depot.lon], { icon: depotIcon })
-            .bindPopup(`<b>${depot.name}</b>`)
-            .bindTooltip(depot.name, {sticky: true})
-            .addTo(groupOutline);
-
+        var depotIconOutline = L.AwesomeMarkers.icon({ icon: 'industry', iconColor: 'white', markerColor: 'black', prefix: 'fa' });
+        L.marker([depot.lat, depot.lon], { icon: depotIconOutline }).addTo(groupOutline);
         zonesDefinition.slice().reverse().forEach(function(zone) {
-            L.circle(
-                [depot.lat, depot.lon],
-                { radius: zone.radius, color: zone.color, fill: false, weight: 2, opacity: 1.0 }
-            ).bindPopup(`<b>${depot.name}</b><br>${zone.name}`).addTo(groupOutline);
+            L.circle([depot.lat, depot.lon], { radius: zone.radius, color: zone.color, fill: false, weight: 2, opacity: 1.0 }).addTo(groupOutline);
         });
-        
         depotLayers[layerName] = groupOutline;
         overlayMaps[layerName] = groupOutline.addTo(map); 
 
-        // --- Gruppe 2: Analyse-Modus (GEFÜLLT) ---
+        // --- Layer 2: GEFÜLLT (für Analyse und manuelle Filterung) ---
         var groupFilled = L.layerGroup();
-        L.marker([depot.lat, depot.lon], { icon: depotIcon })
-            .bindPopup(`<b>${depot.name}</b>`)
-            .bindTooltip(depot.name, {sticky: true})
-            .addTo(groupFilled);
+        var depotIconFilled = L.AwesomeMarkers.icon({ icon: 'industry', iconColor: 'white', markerColor: 'black', prefix: 'fa' });
+        L.marker([depot.lat, depot.lon], { icon: depotIconFilled }).addTo(groupFilled);
 
         zonesDefinition.slice().reverse().forEach(function(zone) {
             L.circle(
+                // Korrigierte Koordinaten: [depot.lat, depot.lon]
                 [depot.lat, depot.lon],
                 { radius: zone.radius, color: zone.color, fillColor: zone.color, fill: true, fillOpacity: 0.15, weight: 2, opacity: 1.0 }
-            ).bindPopup(`<b>${depot.name}</b><br>${zone.name}`).addTo(groupFilled);
+            ).addTo(groupFilled);
         });
-        
         depotLayersFilled[layerName] = groupFilled;
     });
 
-    // 5. Erstellung der Referenzstädte-Ebene (WICHTIG: KEIN addTo(map), um es standardmäßig auszuhaken)
+    // 5. Erstellung der Referenzstädte-Ebene
     var cityIcon = L.AwesomeMarkers.icon({ icon: 'info-sign', iconColor: 'white', markerColor: 'blue', prefix: 'glyphicon' });
     referenceCities.forEach(function(city) {
-        L.marker([city.lat, city.lon], { icon: cityIcon })
-            .bindPopup(`<b>Referenz: ${city.name}</b>`)
-            .bindTooltip(city.name, {sticky: true})
-            .addTo(citiesGroup);
+        L.marker([city.lat, city.lon], { icon: cityIcon }).addTo(citiesGroup);
     });
 
-    overlayMaps["Referenzstädte"] = citiesGroup; // Fügt es zur Layer-Control hinzu
+    overlayMaps["Referenzstädte"] = citiesGroup; 
+    map.removeLayer(citiesGroup);
 
     // 6. Layer Control hinzufügen und speichern
     layerControl = L.control.layers(baseMaps, overlayMaps, { collapsed: false }).addTo(map);
     
-    // 7. Hinzufügen des Toggle-Buttons direkt UNTER der Layer-Control
+    // 7. Hinzufügen des Toggle-Buttons (Alle Depots an/aus)
     var toggleButton = L.Control.extend({
         onAdd: function(map) {
             var container = L.DomUtil.create('div', 'leaflet-bar');
@@ -318,7 +369,28 @@
 
     new toggleButton({position: 'topright'}).addTo(map); 
 
-    // 8. Geocoding-Steuerung für die Suche
+    // 8. Event-Listener für manuelle Layer-Steuerung
+    map.on('overlayadd', function(e) {
+        if (depotLayersFilled[e.name]) {
+            // Alle anderen Layer der Gruppe entfernen, um Konsistenz zu gewährleisten
+            for (var name in depotLayers) {
+                if (map.hasLayer(depotLayers[name])) { map.removeLayer(depotLayers[name]); }
+                if (map.hasLayer(depotLayersFilled[name])) { map.removeLayer(depotLayersFilled[name]); }
+            }
+            
+            // Füge nur den GEFÜLLTEN Layer hinzu
+            map.addLayer(depotLayersFilled[e.name]); 
+            allDepotsVisible = false;
+        }
+    });
+
+    map.on('overlayremove', function(e) {
+        if (depotLayersFilled[e.name]) {
+             map.removeLayer(depotLayersFilled[e.name]);
+        }
+    });
+
+    // 9. Geocoding-Steuerung für die Suche
     var geocoder = L.Control.geocoder({
         defaultMarkGeocode: false,
         collapsed: false,
@@ -329,7 +401,7 @@
         runDepotAnalysis(e.geocode.center.lat, e.geocode.center.lng, e.geocode.name);
     });
     
-    // 9. Geolokalisierungs-Steuerung (Locate Control)
+    // 10. Geolokalisierungs-Steuerung (Locate Control)
     lc = L.control.locate({
         position: 'topleft',
         strings: {
@@ -347,6 +419,34 @@
         runDepotAnalysis(e.latlng.lat, e.latlng.lng, "Aktueller Standort");
         lc.stop(); 
     });
+    
+    // 11. Legenden Toggle Funktionalität (jetzt unten links)
+    var legendButton = L.Control.extend({
+        onAdd: function(map) {
+            var container = L.DomUtil.create('div', 'leaflet-bar');
+            container.style.marginBottom = '5px';
+            container.innerHTML = '<button id="toggle-legend-button" style="padding: 5px 10px; background-color: white; border: none; border-radius: 4px; cursor: pointer; width: 100%; font-weight: bold;">Legende anzeigen</button>';
+            
+            L.DomEvent.on(container.querySelector('#toggle-legend-button'), 'click', function() {
+                var legendContent = document.getElementById('legend-content');
+                var button = document.getElementById('toggle-legend-button');
+                
+                if (legendContent.style.display === 'none') {
+                    legendContent.style.display = 'block';
+                    button.textContent = 'Legende ausblenden';
+                } else {
+                    legendContent.style.display = 'none';
+                    button.textContent = 'Legende anzeigen';
+                }
+            });
+            return container;
+        },
+        onRemove: function(map) {}
+    });
+
+    // Fügt den Legenden-Toggle-Button unten links hinzu
+    new legendButton({position: 'bottomleft'}).addTo(map);
+
 
 </script>
 </body>
